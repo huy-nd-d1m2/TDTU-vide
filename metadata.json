@@ -1,0 +1,6 @@
+{
+  "name": "NovaRE",
+  "description": "AI-Powered Reverse Engineering Platform. Binary disassembly with Gemini-powered vulnerability analysis and code insights.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

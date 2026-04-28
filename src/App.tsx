@@ -1,0 +1,240 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import { 
+  FileCode, Cpu, Terminal, Search, Settings, 
+  ChevronRight, Activity, Zap, Play, Box
+} from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
+import { FileUploader } from './components/FileUploader';
+import { HexViewer } from './components/HexViewer';
+import { DisassemblyView } from './components/DisassemblyView';
+import { AIAnalysisPanel } from './components/AIAnalysisPanel';
+import { parseBinaryHeader, BinaryInfo } from './lib/binaryParser';
+import { analyzeBinaryChunk, AnalysisResult } from './services/geminiService';
+
+type ViewMode = 'hex' | 'diss';
+
+export default function App() {
+  const [file, setFile] = useState<{ buffer: ArrayBuffer, name: string } | null>(null);
+  const [binaryInfo, setBinaryInfo] = useState<BinaryInfo | null>(null);
+  const [activeMode, setActiveMode] = useState<ViewMode>('diss');
+  const [selectedSectionIdx, setSelectedSectionIdx] = useState<number>(0);
+  const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+
+  const handleFileLoaded = useCallback((buffer: ArrayBuffer, name: string) => {
+    setFile({ buffer, name });
+    const info = parseBinaryHeader(buffer);
+    setBinaryInfo(info);
+    
+    // Reset state
+    setAnalysisResult(null);
+    setSelectedSectionIdx(0);
+  }, []);
+
+  const runAnalysis = async () => {
+    if (!file || !binaryInfo) return;
+    setIsAnalyzing(true);
+    
+    try {
+      const section = binaryInfo.sections[selectedSectionIdx] || { offset: 0, size: Math.min(file.buffer.byteLength, 1500) };
+      const chunk = file.buffer.slice(section.offset, section.offset + Math.min(section.size, 2000));
+      const bytes = new Uint8Array(chunk);
+      const hex = Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+      
+      const result = await analyzeBinaryChunk(hex, binaryInfo.architecture, binaryInfo.type);
+      setAnalysisResult(result);
+      setActiveMode('diss');
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setIsAnalyzing(false);
+    }
+  };
+
+  if (!file) {
+    return (
+      <div className="h-screen w-screen bg-brand-background overflow-hidden">
+        <FileUploader onFileLoaded={handleFileLoaded} />
+      </div>
+    );
+  }
+
+  const currentSection = binaryInfo?.sections[selectedSectionIdx];
+
+  return (
+    <div className="flex flex-col h-screen overflow-hidden bg-brand-background text-[#E0E0E0] selection:bg-brand-primary/30">
+        
+        {/* Header Bar */}
+        <header className="h-12 border-b border-brand-border bg-brand-surface flex items-center px-4 gap-6 relative z-10 shrink-0">
+            <div className="flex items-center gap-2">
+                <div className="w-6 h-6 bg-brand-primary rounded flex items-center justify-center font-bold text-xs ring-1 ring-white/10">
+                    Æ
+                </div>
+                <span className="font-semibold text-sm tracking-tight">NOVA.RE <span className="text-text-muted font-normal ml-1">v3.1.0</span></span>
+            </div>
+
+            <div className="h-6 w-px bg-brand-border mx-2" />
+
+            <div className="flex flex-1 items-center gap-6 overflow-hidden">
+                <div className="flex items-center gap-2 group cursor-default min-w-0">
+                    <FileCode size={14} className="text-text-muted shrink-0" />
+                    <span className="text-xs font-medium truncate text-text-dim group-hover:text-white transition-opacity">{file.name}</span>
+                </div>
+                <div className="flex gap-4 text-[10px] text-text-muted uppercase tracking-widest">
+                    <span>Arch: <span className="text-text-dim">{binaryInfo?.architecture}</span></span>
+                    <span>Format: <span className="text-text-dim">{binaryInfo?.type}</span></span>
+                    <span>Entry: <span className="text-text-dim">0x{binaryInfo?.entryPoint.toString(16)}</span></span>
+                </div>
+            </div>
+
+            <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2 bg-brand-surface-light px-3 py-1 rounded border border-brand-border">
+                    <div className="w-2 h-2 rounded-full bg-green-500 shadow-[0_0_8px_rgba(34,197,94,0.5)]"></div>
+                    <span className="text-[10px] uppercase tracking-wider font-bold text-text-dim">Copilot Online</span>
+                </div>
+
+                <div className="flex bg-brand-surface-light p-1 rounded border border-brand-border h-8">
+                    <button 
+                        onClick={() => setActiveMode('diss')}
+                        className={`px-3 rounded text-[11px] font-bold transition-all ${activeMode === 'diss' ? 'bg-white/10 text-white' : 'text-text-muted hover:text-white'}`}
+                    >
+                        ASM
+                    </button>
+                    <button 
+                        onClick={() => setActiveMode('hex')}
+                        className={`px-3 rounded text-[11px] font-bold transition-all ${activeMode === 'hex' ? 'bg-white/10 text-white' : 'text-text-muted hover:text-white'}`}
+                    >
+                        HEX
+                    </button>
+                </div>
+
+                <button 
+                    onClick={runAnalysis}
+                    disabled={isAnalyzing}
+                    className="flex items-center gap-2 bg-brand-primary px-4 h-8 rounded text-white font-bold text-[11px] hover:bg-brand-primary-hover transition-all disabled:opacity-50"
+                >
+                    <Activity size={14} className={isAnalyzing ? 'animate-spin' : ''} />
+                    {isAnalyzing ? 'ANALYZING...' : 'ANALYZE BINARY'}
+                </button>
+                <div className="w-8 h-8 rounded border border-brand-border flex items-center justify-center text-text-muted hover:text-white cursor-pointer transition-colors bg-brand-surface-light">
+                    <Settings size={16} />
+                </div>
+            </div>
+        </header>
+
+        {/* Sub-Header Info Bar */}
+        <div className="h-8 bg-[#1A1A23] border-b border-brand-border flex items-center px-4 justify-between shrink-0">
+            <div className="flex gap-4 text-[10px] text-text-muted uppercase tracking-widest">
+                <span>Section: <span className="text-text-dim">{currentSection?.name || 'NONE'}</span></span>
+                <span>Address: <span className="text-text-dim">0x{(currentSection?.addr || 0).toString(16)}</span></span>
+            </div>
+            <div className="w-64 h-2 bg-brand-border rounded-full overflow-hidden flex">
+                <div className="h-full bg-blue-500 w-[40%]"></div>
+                <div className="h-full bg-red-500 w-[15%]"></div>
+                <div className="h-full bg-green-500 w-[25%]"></div>
+                <div className="h-full bg-gray-600 w-[20%]"></div>
+            </div>
+        </div>
+
+        {/* Main Content Area */}
+        <div className="flex-1 flex overflow-hidden relative z-0">
+            
+            {/* Sidebar: Segments */}
+            <aside className="w-56 border-r border-brand-border bg-[#12121A] flex flex-col shrink-0">
+                <div className="p-3 text-[10px] font-bold text-text-muted uppercase tracking-widest flex justify-between items-center">
+                    Segments
+                    <span className="bg-brand-surface-light px-1 rounded text-text-dim">{binaryInfo?.sections.length}</span>
+                </div>
+                <div className="flex-1 overflow-auto custom-scrollbar font-mono text-[11px] leading-tight">
+                    {binaryInfo?.sections.map((section, i) => (
+                        <button
+                            key={i}
+                            onClick={() => setSelectedSectionIdx(i)}
+                            className={`w-full text-left px-3 py-1.5 transition-all border-l-2
+                                ${selectedSectionIdx === i ? 'bg-brand-surface-light text-blue-400 border-blue-500' : 'text-text-dim border-transparent'}`}
+                        >
+                            <div className="truncate">{section.name || `sub_${section.addr.toString(16)}`}</div>
+                            <div className="text-[9px] opacity-40">0x{section.addr.toString(16)} ({(section.size / 1024).toFixed(1)}K)</div>
+                        </button>
+                    ))}
+                </div>
+            </aside>
+
+            {/* Central Panel: Viewer */}
+            <main className="flex-1 flex flex-col bg-brand-background border-r border-brand-border">
+                <div className="flex-1 relative">
+                    <AnimatePresence mode="wait">
+                        {activeMode === 'diss' ? (
+                            <motion.div 
+                                key="diss"
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                exit={{ opacity: 0 }}
+                                className="h-full"
+                            >
+                                <DisassemblyView assembly={analysisResult?.assembly || ''} />
+                            </motion.div>
+                        ) : (
+                            <motion.div 
+                                key="hex"
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                exit={{ opacity: 0 }}
+                                className="h-full"
+                            >
+                                <HexViewer 
+                                    buffer={file.buffer.slice(currentSection?.offset || 0)} 
+                                    offset={currentSection?.addr || 0}
+                                />
+                            </motion.div>
+                        )}
+                    </AnimatePresence>
+                </div>
+                
+                {/* Console / Output */}
+                <div className="h-32 border-t border-brand-border bg-[#0A0A0F] p-4 overflow-hidden shrink-0">
+                    <div className="text-[10px] text-text-muted uppercase tracking-widest mb-2">AI Analysis Console</div>
+                    <div className="font-mono text-[11px] space-y-1">
+                        <div className="text-green-500/80">[+] Binary loaded successfully. {binaryInfo?.sections.length} sections indexed.</div>
+                        <div className="text-text-dim">[i] Base address: 0x{binaryInfo?.entryPoint.toString(16)}</div>
+                        {isAnalyzing && <div className="text-brand-primary animate-pulse">[*] Nova.AI is performing heuristic research on segment {currentSection?.name}...</div>}
+                        {analysisResult && <div className="text-blue-400">[*] Analysis complete. Identified {analysisResult.functions.length} function signatures.</div>}
+                    </div>
+                </div>
+            </main>
+
+            {/* Right Sidebar: AI Copilot */}
+            <aside className="w-72 bg-brand-surface flex flex-col shrink-0 overflow-hidden">
+                <div className="flex-1 overflow-hidden h-full">
+                    <AIAnalysisPanel result={analysisResult} loading={isAnalyzing} />
+                </div>
+
+                <div className="p-4 border-t border-brand-border bg-brand-background/30">
+                    <div className="flex gap-2">
+                        <input 
+                            placeholder="Consult AI Copilot..."
+                            className="flex-1 bg-brand-surface-light border border-brand-border rounded px-3 py-1.5 text-[11px] focus:outline-none focus:border-brand-primary transition-colors text-white"
+                        />
+                        <button className="bg-brand-surface-light hover:bg-brand-surface-light/80 border border-brand-border p-1.5 rounded transition-colors group">
+                            <ChevronRight size={14} className="group-hover:translate-x-0.5 transition-transform text-brand-primary" />
+                        </button>
+                    </div>
+                </div>
+            </aside>
+        </div>
+
+        {/* Bottom Status Bar */}
+        <footer className="h-6 bg-brand-background border-t border-brand-border flex items-center px-4 justify-between text-[10px] text-text-muted shrink-0">
+            <div className="flex gap-4 font-mono">
+                <span className="text-blue-400">ID: 0x{(currentSection?.addr || 0).toString(16)}</span>
+                <span>ARCH: {binaryInfo?.architecture}</span>
+                <span>MODE: {activeMode.toUpperCase()}</span>
+            </div>
+            <div className="flex gap-4">
+                <span>MEM: 124MB / 8GB</span>
+                <span className="text-green-500">SYNC: OK</span>
+            </div>
+        </footer>
+    </div>
+  );
+}
