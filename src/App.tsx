@@ -8,14 +8,16 @@ import { FileUploader } from './components/FileUploader';
 import { HexViewer } from './components/HexViewer';
 import { DisassemblyView } from './components/DisassemblyView';
 import { AIAnalysisPanel } from './components/AIAnalysisPanel';
-import { parseBinaryHeader, BinaryInfo } from './lib/binaryParser';
+import { StringsView } from './components/StringsView';
+import { parseBinaryHeader, BinaryInfo, extractStrings, StringInfo } from './lib/binaryParser';
 import { analyzeBinaryChunk, AnalysisResult } from './services/geminiService';
 
-type ViewMode = 'hex' | 'diss';
+type ViewMode = 'hex' | 'diss' | 'str';
 
 export default function App() {
   const [file, setFile] = useState<{ buffer: ArrayBuffer, name: string } | null>(null);
   const [binaryInfo, setBinaryInfo] = useState<BinaryInfo | null>(null);
+  const [stringsInfo, setStringsInfo] = useState<StringInfo[]>([]);
   const [activeMode, setActiveMode] = useState<ViewMode>('diss');
   const [selectedSectionIdx, setSelectedSectionIdx] = useState<number>(0);
   const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
@@ -23,8 +25,18 @@ export default function App() {
 
   const handleFileLoaded = useCallback((buffer: ArrayBuffer, name: string) => {
     setFile({ buffer, name });
+    
+    // Parse header
     const info = parseBinaryHeader(buffer);
     setBinaryInfo(info);
+    
+    // Extract strings globally for the entire buffer initially
+    // Performance note: doing this on main thread might freeze UI for huge files. 
+    // In production, move to WebWorker.
+    setTimeout(() => {
+        const extracted = extractStrings(buffer);
+        setStringsInfo(extracted);
+    }, 100);
     
     // Reset state
     setAnalysisResult(null);
@@ -106,6 +118,12 @@ export default function App() {
                     >
                         HEX
                     </button>
+                    <button 
+                        onClick={() => setActiveMode('str')}
+                        className={`px-3 rounded text-[11px] font-bold transition-all ${activeMode === 'str' ? 'bg-white/10 text-white' : 'text-text-muted hover:text-white'}`}
+                    >
+                        STRINGS
+                    </button>
                 </div>
 
                 <button 
@@ -164,27 +182,42 @@ export default function App() {
             <main className="flex-1 flex flex-col bg-brand-background border-r border-brand-border">
                 <div className="flex-1 relative">
                     <AnimatePresence mode="wait">
-                        {activeMode === 'diss' ? (
+                        {activeMode === 'diss' && (
                             <motion.div 
                                 key="diss"
                                 initial={{ opacity: 0 }}
                                 animate={{ opacity: 1 }}
                                 exit={{ opacity: 0 }}
-                                className="h-full"
+                                className="h-full absolute inset-0"
                             >
                                 <DisassemblyView assembly={analysisResult?.assembly || ''} />
                             </motion.div>
-                        ) : (
+                        )}
+                        {activeMode === 'hex' && (
                             <motion.div 
                                 key="hex"
                                 initial={{ opacity: 0 }}
                                 animate={{ opacity: 1 }}
                                 exit={{ opacity: 0 }}
-                                className="h-full"
+                                className="h-full absolute inset-0"
                             >
                                 <HexViewer 
                                     buffer={file.buffer.slice(currentSection?.offset || 0)} 
                                     offset={currentSection?.addr || 0}
+                                />
+                            </motion.div>
+                        )}
+                        {activeMode === 'str' && (
+                            <motion.div 
+                                key="str"
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                exit={{ opacity: 0 }}
+                                className="h-full absolute inset-0"
+                            >
+                                <StringsView 
+                                    strings={stringsInfo} 
+                                    baseAddress={binaryInfo?.entryPoint || 0}
                                 />
                             </motion.div>
                         )}

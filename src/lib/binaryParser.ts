@@ -10,6 +10,12 @@ export interface BinaryInfo {
   sections: { name: string; offset: number; size: number; addr: number }[];
 }
 
+export interface StringInfo {
+  offset: number;
+  value: string;
+  type: 'ASCII';
+}
+
 export function parseBinaryHeader(buffer: ArrayBuffer): BinaryInfo {
   const view = new DataView(buffer);
   const info: BinaryInfo = {
@@ -114,4 +120,50 @@ function getPeMachine(m: number): string {
         case 0xaa64: return 'ARM64';
         default: return `Unknown (0x${m.toString(16)})`;
     }
+}
+
+/**
+ * Extracts printable ASCII strings from the binary buffer
+ * @param buffer The binary data
+ * @param minLength Minimum length of the string to extract (default: 4)
+ * @returns Array of found strings with their offsets
+ */
+export function extractStrings(buffer: ArrayBuffer, minLength: number = 4): StringInfo[] {
+  const bytes = new Uint8Array(buffer);
+  const strings: StringInfo[] = [];
+  let currentString = "";
+  let currentOffset = -1;
+
+  for (let i = 0; i < bytes.length; i++) {
+    const byte = bytes[i];
+    
+    // Printable ASCII range (32 to 126) + Tab (9) + Newline (10, 13)
+    if ((byte >= 32 && byte <= 126) || byte === 9) {
+      if (currentString === "") {
+        currentOffset = i;
+      }
+      currentString += String.fromCharCode(byte);
+    } else {
+      if (currentString.length >= minLength) {
+        strings.push({
+          offset: currentOffset,
+          value: currentString,
+          type: 'ASCII'
+        });
+      }
+      currentString = "";
+      currentOffset = -1;
+    }
+  }
+
+  // Check the last string if the file ended with printable characters
+  if (currentString.length >= minLength) {
+    strings.push({
+      offset: currentOffset,
+      value: currentString,
+      type: 'ASCII'
+    });
+  }
+
+  return strings;
 }
