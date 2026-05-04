@@ -10,7 +10,10 @@ import { DisassemblyView } from './components/DisassemblyView';
 import { AIAnalysisPanel } from './components/AIAnalysisPanel';
 import { StringsView } from './components/StringsView';
 import { parseBinaryHeader, BinaryInfo, extractStrings, StringInfo } from './lib/binaryParser';
-import { analyzeBinaryChunk, AnalysisResult } from './services/geminiService';
+import { analyzeBinaryChunk, AnalysisResult, ChatMessage, sendChatMessage } from './services/geminiService';
+import { disassembleChunk } from './services/disassemblerService';
+import { ChatPanel } from './components/ChatPanel';
+import { SettingsModal } from './components/SettingsModal';
 
 type ViewMode = 'hex' | 'diss' | 'str';
 
@@ -22,6 +25,16 @@ export default function App() {
   const [selectedSectionIdx, setSelectedSectionIdx] = useState<number>(0);
   const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  
+  const [disassemblyText, setDisassemblyText] = useState<string>('');
+  const [isDisassembling, setIsDisassembling] = useState(false);
+  
+  const [rightTab, setRightTab] = useState<'insights' | 'chat'>('insights');
+  const [chatHistory, setChatHistory] = useState<ChatMessage[]>([]);
+  const [chatInput, setChatInput] = useState('');
+  const [isChatting, setIsChatting] = useState(false);
+  
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
   const handleFileLoaded = useCallback((buffer: ArrayBuffer, name: string) => {
     setFile({ buffer, name });
@@ -40,6 +53,7 @@ export default function App() {
     
     // Reset state
     setAnalysisResult(null);
+    setDisassemblyText('');
     setSelectedSectionIdx(0);
   }, []);
 
@@ -60,6 +74,70 @@ export default function App() {
       console.error(err);
     } finally {
       setIsAnalyzing(false);
+    }
+  };
+
+  useEffect(() => {
+    const fetchDisassembly = async () => {
+      if (!file || !binaryInfo || binaryInfo.sections.length === 0) return;
+      
+      const section = binaryInfo.sections[selectedSectionIdx];
+      if (!section) return;
+
+      // Extract section hex data
+      // For performance and limits, we might only disassemble the first 4KB of a section
+      const chunk = file.buffer.slice(section.offset, section.offset + Math.min(section.size, 4096));
+      const bytes = new Uint8Array(chunk);
+      const hex = Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+      
+      if (!hex) {
+          setDisassemblyText('; Empty section');
+          return;
+      }
+
+      setIsDisassembling(true);
+      try {
+        const result = await disassembleChunk(hex, binaryInfo.architecture, section.addr);
+        setDisassemblyText(result.assembly);
+      } catch (err) {
+        console.error("Auto disassembly failed:", err);
+        setDisassemblyText('; Failed to automatically disassemble this section.');
+      } finally {
+        setIsDisassembling(false);
+      }
+    };
+
+    fetchDisassembly();
+  }, [file, binaryInfo, selectedSectionIdx]);
+
+  const handleSendChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!chatInput.trim() || isChatting) return;
+
+    const userMessage = chatInput.trim();
+    setChatInput('');
+    const newMessage: ChatMessage = { role: 'user', content: userMessage };
+    const updatedHistory = [...chatHistory, newMessage];
+    setChatHistory(updatedHistory);
+    setIsChatting(true);
+    setRightTab('chat');
+
+    try {
+      const currentSection = binaryInfo?.sections[selectedSectionIdx];
+      const context = {
+        architecture: binaryInfo?.architecture,
+        sectionName: currentSection?.name,
+        sectionAddress: currentSection?.addr ? `0x${currentSection.addr.toString(16)}` : undefined,
+        currentDisassembly: disassemblyText ? disassemblyText.substring(0, 2000) : null // send chunk to save tokens
+      };
+
+      const result = await sendChatMessage(userMessage, chatHistory, context);
+      setChatHistory([...updatedHistory, { role: 'model', content: result.reply }]);
+    } catch (err) {
+       console.error(err);
+       setChatHistory([...updatedHistory, { role: 'model', content: "Sorry, I encountered an error. Please try again." }]);
+    } finally {
+      setIsChatting(false);
     }
   };
 
@@ -134,9 +212,12 @@ export default function App() {
                     <Activity size={14} className={isAnalyzing ? 'animate-spin' : ''} />
                     {isAnalyzing ? 'ANALYZING...' : 'ANALYZE BINARY'}
                 </button>
-                <div className="w-8 h-8 rounded border border-brand-border flex items-center justify-center text-text-muted hover:text-white cursor-pointer transition-colors bg-brand-surface-light">
+                <button 
+                    onClick={() => setIsSettingsOpen(true)}
+                    className="w-8 h-8 rounded border border-brand-border flex items-center justify-center text-text-muted hover:text-white cursor-pointer transition-colors bg-brand-surface-light"
+                >
                     <Settings size={16} />
-                </div>
+                </button>
             </div>
         </header>
 
@@ -190,7 +271,10 @@ export default function App() {
                                 exit={{ opacity: 0 }}
                                 className="h-full absolute inset-0"
                             >
-                                <DisassemblyView assembly={analysisResult?.assembly || ''} />
+                                <DisassemblyView 
+                                    assembly={analysisResult?.assembly || disassemblyText} 
+                                    isDisassembling={isDisassembling && !analysisResult}
+                                />
                             </motion.div>
                         )}
                         {activeMode === 'hex' && (
@@ -238,20 +322,48 @@ export default function App() {
 
             {/* Right Sidebar: AI Copilot */}
             <aside className="w-72 bg-brand-surface flex flex-col shrink-0 overflow-hidden">
+                
+                {/* Tabs */}
+                <div className="flex bg-[#1A1A23] border-b border-brand-border shrink-0">
+                    <button 
+                        onClick={() => setRightTab('insights')} 
+                        className={`flex-1 py-2 text-[10px] font-bold tracking-widest uppercase transition-colors ${rightTab === 'insights' ? 'text-white border-b-2 border-brand-primary' : 'text-text-muted hover:text-white'}`}
+                    >
+                        Insights
+                    </button>
+                    <button 
+                        onClick={() => setRightTab('chat')} 
+                        className={`flex-1 py-2 text-[10px] font-bold tracking-widest uppercase transition-colors ${rightTab === 'chat' ? 'text-white border-b-2 border-brand-primary' : 'text-text-muted hover:text-white'}`}
+                    >
+                        Chat
+                    </button>
+                </div>
+
                 <div className="flex-1 overflow-hidden h-full">
-                    <AIAnalysisPanel result={analysisResult} loading={isAnalyzing} />
+                    {rightTab === 'insights' ? (
+                        <AIAnalysisPanel result={analysisResult} loading={isAnalyzing} />
+                    ) : (
+                        <ChatPanel history={chatHistory} isChatting={isChatting} />
+                    )}
                 </div>
 
                 <div className="p-4 border-t border-brand-border bg-brand-background/30">
-                    <div className="flex gap-2">
+                    <form onSubmit={handleSendChat} className="flex gap-2">
                         <input 
+                            value={chatInput}
+                            onChange={(e) => setChatInput(e.target.value)}
+                            disabled={isChatting}
                             placeholder="Consult AI Copilot..."
-                            className="flex-1 bg-brand-surface-light border border-brand-border rounded px-3 py-1.5 text-[11px] focus:outline-none focus:border-brand-primary transition-colors text-white"
+                            className="flex-1 bg-brand-surface-light border border-brand-border rounded px-3 py-1.5 text-[11px] focus:outline-none focus:border-brand-primary transition-colors text-white disabled:opacity-50"
                         />
-                        <button className="bg-brand-surface-light hover:bg-brand-surface-light/80 border border-brand-border p-1.5 rounded transition-colors group">
+                        <button 
+                            type="submit" 
+                            disabled={!chatInput.trim() || isChatting}
+                            className="bg-brand-surface-light hover:bg-brand-surface-light/80 border border-brand-border p-1.5 rounded transition-colors group disabled:opacity-50"
+                        >
                             <ChevronRight size={14} className="group-hover:translate-x-0.5 transition-transform text-brand-primary" />
                         </button>
-                    </div>
+                    </form>
                 </div>
             </aside>
         </div>
@@ -268,6 +380,10 @@ export default function App() {
                 <span className="text-green-500">SYNC: OK</span>
             </div>
         </footer>
+
+        <AnimatePresence>
+            {isSettingsOpen && <SettingsModal onClose={() => setIsSettingsOpen(false)} />}
+        </AnimatePresence>
     </div>
   );
 }

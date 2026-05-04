@@ -2,19 +2,38 @@ import os
 import json
 from pathlib import Path
 from google import genai
-from dotenv import load_dotenv
+from dotenv import load_dotenv, set_key
 
 # Build the absolute path to the .env file (TDTU-vide/.env)
 env_path = Path(__file__).resolve().parent.parent.parent / ".env"
-load_dotenv(dotenv_path=env_path)
 
-# Ensure the key was loaded
-api_key = os.getenv("GEMINI_API_KEY")
-if not api_key:
-    raise ValueError(f"GEMINI_API_KEY not found! Please check if {env_path} exists.")
+client = None
+current_model = "gemini-3.1-pro-preview"
 
-# Initialize Gemini Client
-client = genai.Client(api_key=api_key)
+def init_ai_service():
+    global client, current_model
+    load_dotenv(dotenv_path=env_path, override=True)
+    api_key = os.getenv("GEMINI_API_KEY")
+    current_model = os.getenv("GEMINI_MODEL", "gemini-3.1-pro-preview")
+    
+    if api_key:
+        client = genai.Client(api_key=api_key)
+    else:
+        client = None
+
+# Initialize on startup
+init_ai_service()
+
+def get_settings():
+    return {
+        "apiKey": os.getenv("GEMINI_API_KEY", ""),
+        "model": current_model
+    }
+
+def update_settings(api_key: str, model: str):
+    set_key(str(env_path), "GEMINI_API_KEY", api_key)
+    set_key(str(env_path), "GEMINI_MODEL", model)
+    init_ai_service()
 
 def analyze_binary_chunk(hex_data: str, architecture: str, bin_type: str) -> dict:
     prompt = f"""
@@ -42,8 +61,11 @@ def analyze_binary_chunk(hex_data: str, architecture: str, bin_type: str) -> dic
     """
 
     try:
+        if not client:
+            raise ValueError("Gemini Client is not initialized. Please check your API Key in settings.")
+            
         response = client.models.generate_content(
-            model="gemini-3.1-pro-preview",
+            model=current_model,
             contents=prompt,
             config={
                 "response_mime_type": "application/json",
@@ -54,3 +76,33 @@ def analyze_binary_chunk(hex_data: str, architecture: str, bin_type: str) -> dic
     except Exception as e:
         print(f"AI Analysis failed: {e}")
         raise e
+
+def handle_chat(message: str, history: list, context: dict = None) -> dict:
+    formatted_history = []
+    for msg in history:
+        # The frontend uses 'user' and 'model' for roles, which matches Gemini
+        formatted_history.append({
+            "role": msg['role'],
+            "parts": [{"text": msg['content']}]
+        })
+    
+    system_prompt = "You are NOVA.AI Copilot, an expert reverse engineering assistant and exploit researcher."
+    if context:
+        system_prompt += f"\n\nContext regarding the current binary/analysis:\n{json.dumps(context)}"
+        
+    contents = formatted_history + [{"role": "user", "parts": [{"text": message}]}]
+    
+    try:
+        if not client:
+            raise ValueError("Gemini Client is not initialized. Please check your API Key in settings.")
+            
+        response = client.models.generate_content(
+            model=current_model,
+            contents=contents,
+            config={"system_instruction": system_prompt}
+        )
+        return {"reply": response.text}
+    except Exception as e:
+        print(f"AI Chat failed: {e}")
+        raise e
+

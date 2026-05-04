@@ -34,3 +34,72 @@ export async function analyzeBinaryChunk(
         throw error;
     }
 }
+
+export interface ChatMessage {
+    role: 'user' | 'model';
+    content: string;
+}
+
+export async function sendChatMessage(
+    message: string, 
+    history: ChatMessage[], 
+    context?: any
+): Promise<{ reply: string }> {
+    try {
+        const response = await fetch('/api/chat', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                message,
+                history,
+                context
+            })
+        });
+
+        if (!response.ok) {
+            const errorText = await response.text();
+            throw new Error(`Backend Error: ${response.status} - ${errorText}`);
+        }
+
+        return await response.json();
+    } catch (error) {
+        console.error("Chat failed:", error);
+        throw error;
+    }
+}
+
+export interface AppSettings {
+    apiKey: string;
+    model: string;
+}
+
+export async function getSettings(): Promise<AppSettings> {
+    try {
+        const response = await fetch('/api/settings');
+        if (!response.ok) throw new Error("Failed to fetch settings");
+        return await response.json();
+    } catch (error) {
+        console.error("Failed to get settings:", error);
+        throw error;
+    }
+}
+
+export async function updateSettings(settings: AppSettings): Promise<{ success: boolean }> {
+    try {
+        const response = await fetch('/api/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(settings)
+        });
+        if (!response.ok) {
+            const errorText = await response.text();
+            throw new Error(errorText);
+        }
+        return await response.json();
+    } catch (error) {
+        console.error("Failed to save settings:", error);
+        throw error;
+    }
+}
