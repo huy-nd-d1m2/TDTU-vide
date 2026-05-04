@@ -8,13 +8,13 @@ from dotenv import load_dotenv, set_key
 env_path = Path(__file__).resolve().parent.parent.parent / ".env"
 
 client = None
-current_model = "gemini-3.1-pro-preview"
+current_model = "gemini-2.5-flash"
 
 def init_ai_service():
     global client, current_model
     load_dotenv(dotenv_path=env_path, override=True)
     api_key = os.getenv("GEMINI_API_KEY")
-    current_model = os.getenv("GEMINI_MODEL", "gemini-3.1-pro-preview")
+    current_model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
     
     if api_key:
         client = genai.Client(api_key=api_key)

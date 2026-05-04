@@ -7,7 +7,7 @@ interface SettingsModalProps {
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
-  const [settings, setSettings] = useState<AppSettings>({ apiKey: '', model: 'gemini-3.1-pro-preview' });
+  const [settings, setSettings] = useState<AppSettings>({ apiKey: '', model: 'gemini-2.5-flash' });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -91,10 +91,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                     onChange={(e) => setSettings({...settings, model: e.target.value})}
                     className="w-full bg-[#0A0A0F] border border-brand-border rounded px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-primary transition-colors"
                   >
-                    <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro Preview (Recommended)</option>
+                    <option value="gemini-2.5-flash">Gemini 2.5 Flash (Recommended)</option>
+                    <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro Preview</option>
                     <option value="gemini-3.0-pro">Gemini 3.0 Pro</option>
                     <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
-                    <option value="gemini-2.5-flash">Gemini 2.5 Flash (Faster)</option>
                   </select>
                 </div>
               </div>
