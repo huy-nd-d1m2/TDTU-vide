@@ -2,7 +2,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import List, Optional, Dict, Any
-from services.ai_service import analyze_binary_chunk, handle_chat, get_settings, update_settings
+from services.ai_service import analyze_binary_chunk, handle_chat, get_settings, update_settings, decompile_binary_chunk
 from services.disassembler import disassemble_hex
 
 app = FastAPI(title="NOVA.RE API", version="1.0.0")
@@ -47,6 +47,18 @@ def read_root():
 def analyze_chunk(request: AnalyzeRequest):
     try:
         result = analyze_binary_chunk(
+            hex_data=request.hexData,
+            architecture=request.architecture,
+            bin_type=request.type
+        )
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/decompile")
+def decompile_chunk(request: AnalyzeRequest):
+    try:
+        result = decompile_binary_chunk(
             hex_data=request.hexData,
             architecture=request.architecture,
             bin_type=request.type

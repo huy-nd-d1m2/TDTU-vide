@@ -35,6 +35,40 @@ export async function analyzeBinaryChunk(
     }
 }
 
+export interface DecompileResult {
+    pseudocode: string;
+}
+
+export async function decompileBinaryChunk(
+    hex: string,
+    architecture: string,
+    type: string
+): Promise<DecompileResult> {
+    try {
+        const response = await fetch('/api/decompile', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                hexData: hex,
+                architecture: architecture,
+                type: type
+            })
+        });
+
+        if (!response.ok) {
+            const errorText = await response.text();
+            throw new Error(`Backend Error: ${response.status} - ${errorText}`);
+        }
+
+        return await response.json();
+    } catch (error) {
+        console.error("AI Decompile failed:", error);
+        throw error;
+    }
+}
+
 export interface ChatMessage {
     role: 'user' | 'model';
     content: string;

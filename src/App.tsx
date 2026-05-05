@@ -9,13 +9,14 @@ import { HexViewer } from './components/HexViewer';
 import { DisassemblyView } from './components/DisassemblyView';
 import { AIAnalysisPanel } from './components/AIAnalysisPanel';
 import { StringsView } from './components/StringsView';
+import { DecompileView } from './components/DecompileView';
 import { parseBinaryHeader, BinaryInfo, extractStrings, StringInfo } from './lib/binaryParser';
-import { analyzeBinaryChunk, AnalysisResult, ChatMessage, sendChatMessage } from './services/geminiService';
+import { analyzeBinaryChunk, AnalysisResult, ChatMessage, sendChatMessage, decompileBinaryChunk } from './services/geminiService';
 import { disassembleChunk } from './services/disassemblerService';
 import { ChatPanel } from './components/ChatPanel';
 import { SettingsModal } from './components/SettingsModal';
 
-type ViewMode = 'hex' | 'diss' | 'str';
+type ViewMode = 'hex' | 'diss' | 'str' | 'decomp';
 
 export default function App() {
   const [file, setFile] = useState<{ buffer: ArrayBuffer, name: string } | null>(null);
@@ -28,6 +29,9 @@ export default function App() {
   
   const [disassemblyText, setDisassemblyText] = useState<string>('');
   const [isDisassembling, setIsDisassembling] = useState(false);
+  
+  const [pseudocode, setPseudocode] = useState<string>('');
+  const [isDecompiling, setIsDecompiling] = useState(false);
   
   const [rightTab, setRightTab] = useState<'insights' | 'chat'>('insights');
   const [chatHistory, setChatHistory] = useState<ChatMessage[]>([]);
@@ -54,6 +58,7 @@ export default function App() {
     // Reset state
     setAnalysisResult(null);
     setDisassemblyText('');
+    setPseudocode('');
     setSelectedSectionIdx(0);
   }, []);
 
@@ -108,7 +113,45 @@ export default function App() {
     };
 
     fetchDisassembly();
+    // Clear pseudocode on section change
+    setPseudocode('');
   }, [file, binaryInfo, selectedSectionIdx]);
+
+  useEffect(() => {
+    // Only run when switching to decomp mode or changing section
+    // Do NOT include isDecompiling in deps to avoid re-trigger loops
+    if (activeMode !== 'decomp') return;
+
+    const fetchPseudocode = async () => {
+      if (!file || !binaryInfo || binaryInfo.sections.length === 0) return;
+      
+      const section = binaryInfo.sections[selectedSectionIdx];
+      if (!section) return;
+
+      const chunk = file.buffer.slice(section.offset, section.offset + Math.min(section.size, 4096));
+      const bytes = new Uint8Array(chunk);
+      const hex = Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+      
+      if (!hex || bytes.every(b => b === 0)) {
+          setPseudocode('// Empty or zero-filled section — no code to decompile.');
+          return;
+      }
+
+      setIsDecompiling(true);
+      setPseudocode(''); // reset before fetching
+      try {
+        const result = await decompileBinaryChunk(hex, binaryInfo.architecture, binaryInfo.type);
+        setPseudocode(result.pseudocode || '// Decompilation returned no output.');
+      } catch (err) {
+        console.error("Auto decompilation failed:", err);
+        setPseudocode('// Failed to decompile this section.');
+      } finally {
+        setIsDecompiling(false);
+      }
+    };
+
+    fetchPseudocode();
+  }, [activeMode, file, binaryInfo, selectedSectionIdx]);
 
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -123,18 +166,22 @@ export default function App() {
     setRightTab('chat');
 
     try {
+      // Build context only when a binary is loaded
       const currentSection = binaryInfo?.sections[selectedSectionIdx];
-      const context = {
-        architecture: binaryInfo?.architecture,
-        sectionName: currentSection?.name,
-        sectionAddress: currentSection?.addr ? `0x${currentSection.addr.toString(16)}` : undefined,
-        currentDisassembly: disassemblyText ? disassemblyText.substring(0, 2000) : null // send chunk to save tokens
-      };
+      const context = binaryInfo ? {
+        architecture: binaryInfo.architecture,
+        fileType: binaryInfo.type,
+        sectionName: currentSection?.name ?? null,
+        sectionAddress: currentSection?.addr != null ? `0x${currentSection.addr.toString(16)}` : null,
+        currentDisassembly: disassemblyText ? disassemblyText.substring(0, 2000) : null,
+        currentPseudocode: pseudocode ? pseudocode.substring(0, 1000) : null,
+      } : null;
 
-      const result = await sendChatMessage(userMessage, chatHistory, context);
+      const result = await sendChatMessage(userMessage, chatHistory, context ?? undefined);
+      if (!result?.reply) throw new Error('Empty reply from AI');
       setChatHistory([...updatedHistory, { role: 'model', content: result.reply }]);
     } catch (err) {
-       console.error(err);
+       console.error('Chat error:', err);
        setChatHistory([...updatedHistory, { role: 'model', content: "Sorry, I encountered an error. Please try again." }]);
     } finally {
       setIsChatting(false);
@@ -195,6 +242,12 @@ export default function App() {
                         className={`px-3 rounded text-[11px] font-bold transition-all ${activeMode === 'hex' ? 'bg-white/10 text-white' : 'text-text-muted hover:text-white'}`}
                     >
                         HEX
+                    </button>
+                    <button 
+                        onClick={() => setActiveMode('decomp')}
+                        className={`px-3 rounded text-[11px] font-bold transition-all ${activeMode === 'decomp' ? 'bg-white/10 text-white' : 'text-text-muted hover:text-white'}`}
+                    >
+                        DECOMP
                     </button>
                     <button 
                         onClick={() => setActiveMode('str')}
@@ -277,6 +330,20 @@ export default function App() {
                                 />
                             </motion.div>
                         )}
+                        {activeMode === 'decomp' && (
+                            <motion.div 
+                                key="decomp"
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                exit={{ opacity: 0 }}
+                                className="h-full absolute inset-0"
+                            >
+                                <DecompileView 
+                                    pseudocode={pseudocode} 
+                                    isDecompiling={isDecompiling}
+                                />
+                            </motion.div>
+                        )}
                         {activeMode === 'hex' && (
                             <motion.div 
                                 key="hex"
@@ -315,6 +382,7 @@ export default function App() {
                         <div className="text-green-500/80">[+] Binary loaded successfully. {binaryInfo?.sections.length} sections indexed.</div>
                         <div className="text-text-dim">[i] Base address: 0x{binaryInfo?.entryPoint.toString(16)}</div>
                         {isAnalyzing && <div className="text-brand-primary animate-pulse">[*] Nova.AI is performing heuristic research on segment {currentSection?.name}...</div>}
+                        {isDecompiling && <div className="text-brand-primary animate-pulse">[*] Nova.AI is decompiling segment {currentSection?.name} to C/C++...</div>}
                         {analysisResult && <div className="text-blue-400">[*] Analysis complete. Identified {analysisResult.functions.length} function signatures.</div>}
                     </div>
                 </div>

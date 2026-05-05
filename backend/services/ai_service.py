@@ -8,13 +8,13 @@ from dotenv import load_dotenv, set_key
 env_path = Path(__file__).resolve().parent.parent.parent / ".env"
 
 client = None
-current_model = "gemini-2.5-flash"
+current_model = "gemini-flash-latest"
 
 def init_ai_service():
     global client, current_model
     load_dotenv(dotenv_path=env_path, override=True)
     api_key = os.getenv("GEMINI_API_KEY")
-    current_model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    current_model = os.getenv("GEMINI_MODEL", "gemini-flash-latest")
     
     if api_key:
         client = genai.Client(api_key=api_key)
@@ -75,6 +75,42 @@ def analyze_binary_chunk(hex_data: str, architecture: str, bin_type: str) -> dic
         return json.loads(response.text)
     except Exception as e:
         print(f"AI Analysis failed: {e}")
+        raise e
+
+def decompile_binary_chunk(hex_data: str, architecture: str, bin_type: str) -> dict:
+    prompt = f"""
+        You are an expert reverse engineer and decompiler.
+        I am providing you with a hex dump of a portion of a binary file.
+        File Type: {bin_type}
+        Architecture: {architecture}
+        
+        Hex Dump:
+        {hex_data}
+        
+        Please convert this machine code into readable C/C++ pseudo-code. 
+        Focus on readability, identifying potential loops, conditionals, and function calls.
+        Do not wrap the response in markdown code blocks, just return a JSON object.
+        
+        Return the result in JSON format ONLY with the following structure:
+        {{
+            "pseudocode": "string containing the C/C++ pseudo-code"
+        }}
+    """
+
+    try:
+        if not client:
+            raise ValueError("Gemini Client is not initialized. Please check your API Key in settings.")
+            
+        response = client.models.generate_content(
+            model=current_model,
+            contents=prompt,
+            config={
+                "response_mime_type": "application/json",
+            }
+        )
+        return json.loads(response.text)
+    except Exception as e:
+        print(f"AI Decompilation failed: {e}")
         raise e
 
 def handle_chat(message: str, history: list, context: dict = None) -> dict:
