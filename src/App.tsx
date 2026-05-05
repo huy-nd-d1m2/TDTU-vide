@@ -1,22 +1,19 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { 
-  FileCode, Cpu, Terminal, Search, Settings, 
-  ChevronRight, Activity, Zap, Play, Box
+  FileCode, Settings, 
+  ChevronRight, Activity
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { FileUploader } from './components/FileUploader';
-import { HexViewer } from './components/HexViewer';
 import { DisassemblyView } from './components/DisassemblyView';
-import { FileAnalysisPanel } from './components/FileAnalysisPanel';
-import { StringsView } from './components/StringsView';
 import { DecompileView } from './components/DecompileView';
 import { parseBinaryHeader, BinaryInfo, StringInfo } from './lib/binaryParser';
-import { AnalysisResult, ChatMessage, sendChatMessage, decompileBinaryChunk } from './services/geminiService';
+import { ChatMessage, sendChatMessage, decompileBinaryChunk } from './services/geminiService';
 import { disassembleChunk } from './services/disassemblerService';
 import { runFileAnalysis, FileAnalysisResult } from './services/analysisService';
 import { getUserErrorMessage } from './services/apiError';
-import { ChatPanel } from './components/ChatPanel';
 import { SettingsModal } from './components/SettingsModal';
+import { Group, Panel, Separator } from 'react-resizable-panels';
 
 type ViewMode = 'hex' | 'diss' | 'str' | 'decomp';
 
@@ -26,13 +23,19 @@ type WorkerTaskResult = {
   chunkToHex: { hex: string; isAllZero: boolean };
 };
 
+const LazyHexViewer = lazy(() => import('./components/HexViewer').then((module) => ({ default: module.HexViewer })));
+const LazyFileAnalysisPanel = lazy(() =>
+  import('./components/FileAnalysisPanel').then((module) => ({ default: module.FileAnalysisPanel }))
+);
+const LazyStringsView = lazy(() => import('./components/StringsView').then((module) => ({ default: module.StringsView })));
+const LazyChatPanel = lazy(() => import('./components/ChatPanel').then((module) => ({ default: module.ChatPanel })));
+
 export default function App() {
   const [file, setFile] = useState<{ buffer: ArrayBuffer, name: string } | null>(null);
   const [binaryInfo, setBinaryInfo] = useState<BinaryInfo | null>(null);
   const [stringsInfo, setStringsInfo] = useState<StringInfo[]>([]);
   const [activeMode, setActiveMode] = useState<ViewMode>('diss');
   const [selectedSectionIdx, setSelectedSectionIdx] = useState<number>(0);
-  const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [fileAnalysis, setFileAnalysis] = useState<FileAnalysisResult | null>(null);
   
@@ -44,7 +47,6 @@ export default function App() {
   
   const [rightTab, setRightTab] = useState<'insights' | 'chat'>('insights');
   const [chatHistory, setChatHistory] = useState<ChatMessage[]>([]);
-  const [chatInput, setChatInput] = useState('');
   const [isChatting, setIsChatting] = useState(false);
   
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -134,7 +136,7 @@ export default function App() {
       try {
         const payload = await runWorkerTask('extractStrings', buffer.slice(0), 4);
         if (fileLoadId !== fileLoadIdRef.current) return;
-        setStringsInfo(payload.strings);
+        setStringsInfo(payload);
         setHasStringsLoaded(true);
       } catch (error) {
         if (fileLoadId !== fileLoadIdRef.current) return;
@@ -147,7 +149,6 @@ export default function App() {
       }
     })();
 
-    setAnalysisResult(null);
     setFileAnalysis(null);
     setDisassemblyText('');
     setPseudocode('');
@@ -257,12 +258,9 @@ export default function App() {
     };
   }, [activeMode, file, binaryInfo, selectedSectionIdx, runWorkerTask]);
 
-  const handleSendChat = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!chatInput.trim() || isChatting) return;
+  const handleSendChat = useCallback(async (userMessage: string) => {
+    if (!userMessage.trim() || isChatting) return;
 
-    const userMessage = chatInput.trim();
-    setChatInput('');
     const newMessage: ChatMessage = { role: 'user', content: userMessage };
     const updatedHistory = [...chatHistory, newMessage];
     setChatHistory(updatedHistory);
@@ -292,7 +290,7 @@ export default function App() {
     } finally {
       setIsChatting(false);
     }
-  };
+  }, [binaryInfo, chatHistory, disassemblyText, isChatting, pseudocode, selectedSectionIdx]);
 
   if (!file) {
     return (
@@ -303,6 +301,10 @@ export default function App() {
   }
 
   const currentSection = binaryInfo?.sections[selectedSectionIdx];
+  const currentSectionBuffer = useMemo(
+    () => file.buffer.slice(currentSection?.offset || 0),
+    [file.buffer, currentSection?.offset]
+  );
 
   return (
     <div className="flex flex-col h-screen overflow-hidden bg-brand-background text-[#E0E0E0] selection:bg-brand-primary/30">
@@ -396,9 +398,11 @@ export default function App() {
 
         {/* Main Content Area */}
         <div className="flex-1 flex overflow-hidden relative z-0">
+          <Group orientation="horizontal" id="novare-layout">
             
             {/* Sidebar: Segments */}
-            <aside className="w-56 border-r border-brand-border bg-[#12121A] flex flex-col shrink-0">
+            <Panel defaultSize={15} minSize={10} maxSize={30} className="bg-[#12121A] flex flex-col shrink-0 relative z-10 border-r border-brand-border">
+                <aside className="h-full flex flex-col">
                 <div className="p-3 text-[10px] font-bold text-text-muted uppercase tracking-widest flex justify-between items-center">
                     Segments
                     <span className="bg-brand-surface-light px-1 rounded text-text-dim">{binaryInfo?.sections.length}</span>
@@ -417,9 +421,15 @@ export default function App() {
                     ))}
                 </div>
             </aside>
+            </Panel>
+
+            <Separator className="w-1 bg-brand-border/40 hover:bg-brand-primary/40 transition-colors cursor-col-resize z-20 shrink-0" />
 
             {/* Central Panel: Viewer */}
-            <main className="flex-1 flex flex-col bg-brand-background border-r border-brand-border">
+            <Panel defaultSize={60} minSize={30}>
+                <Group orientation="vertical">
+                    <Panel defaultSize={80} minSize={20} className="bg-brand-background relative">
+                        <main className="h-full flex flex-col border-r border-brand-border">
                 <div className="flex-1 relative">
                     <AnimatePresence mode="wait">
                         {activeMode === 'diss' && (
@@ -431,8 +441,8 @@ export default function App() {
                                 className="h-full absolute inset-0"
                             >
                                 <DisassemblyView 
-                                    assembly={analysisResult?.assembly || disassemblyText} 
-                                    isDisassembling={isDisassembling && !analysisResult}
+                                    assembly={disassemblyText}
+                                    isDisassembling={isDisassembling}
                                 />
                             </motion.div>
                         )}
@@ -458,10 +468,12 @@ export default function App() {
                                 exit={{ opacity: 0 }}
                                 className="h-full absolute inset-0"
                             >
-                                <HexViewer 
-                                    buffer={file.buffer.slice(currentSection?.offset || 0)} 
-                                    offset={currentSection?.addr || 0}
-                                />
+                                <Suspense fallback={<PanelFallback label="Loading HEX viewer..." />}>
+                                  <LazyHexViewer
+                                      buffer={currentSectionBuffer}
+                                      offset={currentSection?.addr || 0}
+                                  />
+                                </Suspense>
                             </motion.div>
                         )}
                         {activeMode === 'str' && (
@@ -472,17 +484,25 @@ export default function App() {
                                 exit={{ opacity: 0 }}
                                 className="h-full absolute inset-0"
                             >
-                                <StringsView 
-                                    strings={stringsInfo} 
-                                    baseAddress={binaryInfo?.entryPoint || 0}
-                                />
+                                <Suspense fallback={<PanelFallback label="Loading STRINGS viewer..." />}>
+                                  <LazyStringsView
+                                      strings={stringsInfo}
+                                      baseAddress={binaryInfo?.entryPoint || 0}
+                                  />
+                                </Suspense>
                             </motion.div>
                         )}
                     </AnimatePresence>
                 </div>
                 
                 {/* Console / Output */}
-                <div className="h-32 border-t border-brand-border bg-[#0A0A0F] p-4 overflow-hidden shrink-0">
+                </main>
+                    </Panel>
+
+                    <Separator className="h-1 bg-brand-border/40 hover:bg-brand-primary/40 transition-colors cursor-row-resize z-20 shrink-0" />
+
+                    <Panel defaultSize={20} minSize={10} maxSize={60} className="bg-[#0A0A0F]">
+                        <div className="h-full p-4 overflow-auto custom-scrollbar flex flex-col border-t border-brand-border border-r">
                     <div className="text-[10px] text-text-muted uppercase tracking-widest mb-2">AI Analysis Console</div>
                     <div className="font-mono text-[11px] space-y-1">
                         <div className="text-green-500/80">[+] Binary loaded successfully. {binaryInfo?.sections.length} sections indexed.</div>
@@ -495,11 +515,16 @@ export default function App() {
                         {fileAnalysis && <div className="text-text-dim">[i] Security: NX={fileAnalysis.security.nx ? 'ON' : 'OFF'} PIE={fileAnalysis.security.pie ? 'ON' : 'OFF'} Canary={fileAnalysis.security.canary ? 'ON' : 'OFF'} RELRO={fileAnalysis.security.relro}</div>}
                         {uiError && <div className="text-red-400">[!] {uiError}</div>}
                     </div>
-                </div>
-            </main>
+                        </div>
+                    </Panel>
+                </Group>
+            </Panel>
+
+            <Separator className="w-1 bg-brand-border/40 hover:bg-brand-primary/40 transition-colors cursor-col-resize z-20 shrink-0" />
 
             {/* Right Sidebar: AI Copilot */}
-            <aside className="w-72 bg-brand-surface flex flex-col shrink-0 overflow-hidden">
+            <Panel defaultSize={25} minSize={15} maxSize={40} className="bg-brand-surface relative z-10 border-l border-brand-border">
+                <aside className="h-full flex flex-col overflow-hidden">
                 
                 {/* Tabs */}
                 <div className="flex bg-[#1A1A23] border-b border-brand-border shrink-0">
@@ -519,31 +544,23 @@ export default function App() {
 
                 <div className="flex-1 overflow-hidden h-full">
                     {rightTab === 'insights' ? (
-                        <FileAnalysisPanel result={fileAnalysis} loading={isAnalyzing} />
+                        <Suspense fallback={<PanelFallback label="Loading insights..." />}>
+                          <LazyFileAnalysisPanel result={fileAnalysis} loading={isAnalyzing} />
+                        </Suspense>
                     ) : (
-                        <ChatPanel history={chatHistory} isChatting={isChatting} />
+                        <Suspense fallback={<PanelFallback label="Loading chat..." />}>
+                          <LazyChatPanel history={chatHistory} isChatting={isChatting} />
+                        </Suspense>
                     )}
                 </div>
 
                 <div className="p-4 border-t border-brand-border bg-brand-background/30">
-                    <form onSubmit={handleSendChat} className="flex gap-2">
-                        <input 
-                            value={chatInput}
-                            onChange={(e) => setChatInput(e.target.value)}
-                            disabled={isChatting}
-                            placeholder="Consult AI Copilot..."
-                            className="flex-1 bg-brand-surface-light border border-brand-border rounded px-3 py-1.5 text-[11px] focus:outline-none focus:border-brand-primary transition-colors text-white disabled:opacity-50"
-                        />
-                        <button 
-                            type="submit" 
-                            disabled={!chatInput.trim() || isChatting}
-                            className="bg-brand-surface-light hover:bg-brand-surface-light/80 border border-brand-border p-1.5 rounded transition-colors group disabled:opacity-50"
-                        >
-                            <ChevronRight size={14} className="group-hover:translate-x-0.5 transition-transform text-brand-primary" />
-                        </button>
-                    </form>
+                    <ChatComposer onSend={handleSendChat} isChatting={isChatting} />
                 </div>
             </aside>
+            </Panel>
+
+          </Group>
         </div>
 
         {/* Bottom Status Bar */}
@@ -565,3 +582,40 @@ export default function App() {
     </div>
   );
 }
+
+const PanelFallback = ({ label }: { label: string }) => (
+  <div className="h-full flex items-center justify-center text-text-muted text-xs italic">{label}</div>
+);
+
+const ChatComposer = memo(({ onSend, isChatting }: { onSend: (message: string) => Promise<void>; isChatting: boolean }) => {
+  const [value, setValue] = useState('');
+
+  const onSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const message = value.trim();
+    if (!message || isChatting) return;
+    setValue('');
+    await onSend(message);
+  };
+
+  return (
+    <form onSubmit={onSubmit} className="flex gap-2">
+      <input
+        value={value}
+        onChange={(event) => setValue(event.target.value)}
+        disabled={isChatting}
+        placeholder="Consult AI Copilot..."
+        className="flex-1 bg-brand-surface-light border border-brand-border rounded px-3 py-1.5 text-[11px] focus:outline-none focus:border-brand-primary transition-colors text-white disabled:opacity-50"
+      />
+      <button
+        type="submit"
+        disabled={!value.trim() || isChatting}
+        className="bg-brand-surface-light hover:bg-brand-surface-light/80 border border-brand-border p-1.5 rounded transition-colors group disabled:opacity-50"
+      >
+        <ChevronRight size={14} className="group-hover:translate-x-0.5 transition-transform text-brand-primary" />
+      </button>
+    </form>
+  );
+});
+
+ChatComposer.displayName = 'ChatComposer';
