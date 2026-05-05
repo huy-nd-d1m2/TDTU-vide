@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { 
   FileCode, Cpu, Terminal, Search, Settings, 
   ChevronRight, Activity, Zap, Play, Box
@@ -7,16 +7,24 @@ import { motion, AnimatePresence } from 'motion/react';
 import { FileUploader } from './components/FileUploader';
 import { HexViewer } from './components/HexViewer';
 import { DisassemblyView } from './components/DisassemblyView';
-import { AIAnalysisPanel } from './components/AIAnalysisPanel';
+import { FileAnalysisPanel } from './components/FileAnalysisPanel';
 import { StringsView } from './components/StringsView';
 import { DecompileView } from './components/DecompileView';
-import { parseBinaryHeader, BinaryInfo, extractStrings, StringInfo } from './lib/binaryParser';
-import { analyzeBinaryChunk, AnalysisResult, ChatMessage, sendChatMessage, decompileBinaryChunk } from './services/geminiService';
+import { parseBinaryHeader, BinaryInfo, StringInfo } from './lib/binaryParser';
+import { AnalysisResult, ChatMessage, sendChatMessage, decompileBinaryChunk } from './services/geminiService';
 import { disassembleChunk } from './services/disassemblerService';
+import { runFileAnalysis, FileAnalysisResult } from './services/analysisService';
+import { getUserErrorMessage } from './services/apiError';
 import { ChatPanel } from './components/ChatPanel';
 import { SettingsModal } from './components/SettingsModal';
 
 type ViewMode = 'hex' | 'diss' | 'str' | 'decomp';
+
+type WorkerTask = 'extractStrings' | 'chunkToHex';
+type WorkerTaskResult = {
+  extractStrings: StringInfo[];
+  chunkToHex: { hex: string; isAllZero: boolean };
+};
 
 export default function App() {
   const [file, setFile] = useState<{ buffer: ArrayBuffer, name: string } | null>(null);
@@ -26,6 +34,7 @@ export default function App() {
   const [selectedSectionIdx, setSelectedSectionIdx] = useState<number>(0);
   const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [fileAnalysis, setFileAnalysis] = useState<FileAnalysisResult | null>(null);
   
   const [disassemblyText, setDisassemblyText] = useState<string>('');
   const [isDisassembling, setIsDisassembling] = useState(false);
@@ -39,88 +48,176 @@ export default function App() {
   const [isChatting, setIsChatting] = useState(false);
   
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [uiError, setUiError] = useState<string | null>(null);
+  const [isExtractingStrings, setIsExtractingStrings] = useState(false);
+  const [hasStringsLoaded, setHasStringsLoaded] = useState(false);
+
+  const workerRef = useRef<Worker | null>(null);
+  const pendingWorkerTasksRef = useRef(new Map<number, { resolve: (value: unknown) => void; reject: (reason?: unknown) => void }>());
+  const workerTaskIdRef = useRef(0);
+  const fileLoadIdRef = useRef(0);
+
+  useEffect(() => {
+    const worker = new Worker(new URL('./workers/binaryWorker.ts', import.meta.url), { type: 'module' });
+    workerRef.current = worker;
+
+    worker.onmessage = (event: MessageEvent<{ id: number; error?: string }>) => {
+      const { id, ...payload } = event.data;
+      const pending = pendingWorkerTasksRef.current.get(id);
+      if (!pending) return;
+
+      pendingWorkerTasksRef.current.delete(id);
+      if ('error' in payload && payload.error) {
+        pending.reject(new Error(payload.error));
+        return;
+      }
+
+      pending.resolve(payload);
+    };
+
+    worker.onerror = () => {
+      for (const pending of pendingWorkerTasksRef.current.values()) {
+        pending.reject(new Error('Binary worker crashed.'));
+      }
+      pendingWorkerTasksRef.current.clear();
+    };
+
+    return () => {
+      worker.terminate();
+      workerRef.current = null;
+      for (const pending of pendingWorkerTasksRef.current.values()) {
+        pending.reject(new Error('Binary worker terminated.'));
+      }
+      pendingWorkerTasksRef.current.clear();
+    };
+  }, []);
+
+  const runWorkerTask = useCallback(
+    <T extends WorkerTask>(
+      type: T,
+      buffer: ArrayBuffer,
+      minLength?: number
+    ): Promise<WorkerTaskResult[T]> => {
+      const worker = workerRef.current;
+      if (!worker) {
+        return Promise.reject(new Error('Binary worker is unavailable.'));
+      }
+
+      const id = ++workerTaskIdRef.current;
+      return new Promise<WorkerTaskResult[T]>((resolve, reject) => {
+        pendingWorkerTasksRef.current.set(id, { resolve, reject });
+
+        if (type === 'extractStrings') {
+          worker.postMessage({ id, type, buffer, minLength }, [buffer]);
+          return;
+        }
+
+        worker.postMessage({ id, type, buffer }, [buffer]);
+      });
+    },
+    []
+  );
 
   const handleFileLoaded = useCallback((buffer: ArrayBuffer, name: string) => {
+    const fileLoadId = ++fileLoadIdRef.current;
+    setUiError(null);
     setFile({ buffer, name });
-    
-    // Parse header
+
     const info = parseBinaryHeader(buffer);
     setBinaryInfo(info);
-    
-    // Extract strings globally for the entire buffer initially
-    // Performance note: doing this on main thread might freeze UI for huge files. 
-    // In production, move to WebWorker.
-    setTimeout(() => {
-        const extracted = extractStrings(buffer);
-        setStringsInfo(extracted);
-    }, 100);
-    
-    // Reset state
+
+    setStringsInfo([]);
+    setIsExtractingStrings(true);
+    setHasStringsLoaded(false);
+
+    void (async () => {
+      try {
+        const payload = await runWorkerTask('extractStrings', buffer.slice(0), 4);
+        if (fileLoadId !== fileLoadIdRef.current) return;
+        setStringsInfo(payload.strings);
+        setHasStringsLoaded(true);
+      } catch (error) {
+        if (fileLoadId !== fileLoadIdRef.current) return;
+        setStringsInfo([]);
+        setUiError(`String extraction failed: ${getUserErrorMessage(error)}`);
+      } finally {
+        if (fileLoadId === fileLoadIdRef.current) {
+          setIsExtractingStrings(false);
+        }
+      }
+    })();
+
     setAnalysisResult(null);
+    setFileAnalysis(null);
     setDisassemblyText('');
     setPseudocode('');
     setSelectedSectionIdx(0);
-  }, []);
+  }, [runWorkerTask]);
 
   const runAnalysis = async () => {
-    if (!file || !binaryInfo) return;
+    if (!file) return;
     setIsAnalyzing(true);
+    setUiError(null);
+    setRightTab('insights');
     
     try {
-      const section = binaryInfo.sections[selectedSectionIdx] || { offset: 0, size: Math.min(file.buffer.byteLength, 1500) };
-      const chunk = file.buffer.slice(section.offset, section.offset + Math.min(section.size, 2000));
-      const bytes = new Uint8Array(chunk);
-      const hex = Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
-      
-      const result = await analyzeBinaryChunk(hex, binaryInfo.architecture, binaryInfo.type);
-      setAnalysisResult(result);
-      setActiveMode('diss');
+      // Run comprehensive file analysis (static + AI summary)
+      const result = await runFileAnalysis(file.buffer, file.name, true);
+      setFileAnalysis(result);
     } catch (err) {
-      console.error(err);
+      setUiError(`File analysis failed: ${getUserErrorMessage(err)}`);
     } finally {
       setIsAnalyzing(false);
     }
   };
 
   useEffect(() => {
+    let cancelled = false;
+
     const fetchDisassembly = async () => {
       if (!file || !binaryInfo || binaryInfo.sections.length === 0) return;
       
       const section = binaryInfo.sections[selectedSectionIdx];
       if (!section) return;
+      try {
+        const chunk = file.buffer.slice(section.offset, section.offset + Math.min(section.size, 4096));
+        const { hex } = await runWorkerTask('chunkToHex', chunk);
+        if (cancelled) return;
 
-      // Extract section hex data
-      // For performance and limits, we might only disassemble the first 4KB of a section
-      const chunk = file.buffer.slice(section.offset, section.offset + Math.min(section.size, 4096));
-      const bytes = new Uint8Array(chunk);
-      const hex = Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
-      
-      if (!hex) {
+        if (!hex) {
           setDisassemblyText('; Empty section');
           return;
-      }
+        }
 
-      setIsDisassembling(true);
-      try {
+        setIsDisassembling(true);
+        setUiError(null);
         const result = await disassembleChunk(hex, binaryInfo.architecture, section.addr);
+        if (cancelled) return;
         setDisassemblyText(result.assembly);
       } catch (err) {
-        console.error("Auto disassembly failed:", err);
+        if (cancelled) return;
+        setUiError(`Disassembly failed: ${getUserErrorMessage(err)}`);
         setDisassemblyText('; Failed to automatically disassemble this section.');
       } finally {
+        if (cancelled) return;
         setIsDisassembling(false);
       }
     };
 
-    fetchDisassembly();
+    void fetchDisassembly();
     // Clear pseudocode on section change
     setPseudocode('');
-  }, [file, binaryInfo, selectedSectionIdx]);
+    return () => {
+      cancelled = true;
+    };
+  }, [file, binaryInfo, selectedSectionIdx, runWorkerTask]);
 
   useEffect(() => {
     // Only run when switching to decomp mode or changing section
     // Do NOT include isDecompiling in deps to avoid re-trigger loops
     if (activeMode !== 'decomp') return;
+
+    let cancelled = false;
 
     const fetchPseudocode = async () => {
       if (!file || !binaryInfo || binaryInfo.sections.length === 0) return;
@@ -128,30 +225,37 @@ export default function App() {
       const section = binaryInfo.sections[selectedSectionIdx];
       if (!section) return;
 
-      const chunk = file.buffer.slice(section.offset, section.offset + Math.min(section.size, 4096));
-      const bytes = new Uint8Array(chunk);
-      const hex = Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
-      
-      if (!hex || bytes.every(b => b === 0)) {
+      try {
+        const chunk = file.buffer.slice(section.offset, section.offset + Math.min(section.size, 4096));
+        const { hex, isAllZero } = await runWorkerTask('chunkToHex', chunk);
+        if (cancelled) return;
+
+        if (!hex || isAllZero) {
           setPseudocode('// Empty or zero-filled section — no code to decompile.');
           return;
-      }
+        }
 
-      setIsDecompiling(true);
-      setPseudocode(''); // reset before fetching
-      try {
+        setIsDecompiling(true);
+        setUiError(null);
+        setPseudocode('');
         const result = await decompileBinaryChunk(hex, binaryInfo.architecture, binaryInfo.type);
+        if (cancelled) return;
         setPseudocode(result.pseudocode || '// Decompilation returned no output.');
       } catch (err) {
-        console.error("Auto decompilation failed:", err);
+        if (cancelled) return;
+        setUiError(`Decompile failed: ${getUserErrorMessage(err)}`);
         setPseudocode('// Failed to decompile this section.');
       } finally {
+        if (cancelled) return;
         setIsDecompiling(false);
       }
     };
 
-    fetchPseudocode();
-  }, [activeMode, file, binaryInfo, selectedSectionIdx]);
+    void fetchPseudocode();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeMode, file, binaryInfo, selectedSectionIdx, runWorkerTask]);
 
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -163,6 +267,7 @@ export default function App() {
     const updatedHistory = [...chatHistory, newMessage];
     setChatHistory(updatedHistory);
     setIsChatting(true);
+    setUiError(null);
     setRightTab('chat');
 
     try {
@@ -181,8 +286,9 @@ export default function App() {
       if (!result?.reply) throw new Error('Empty reply from AI');
       setChatHistory([...updatedHistory, { role: 'model', content: result.reply }]);
     } catch (err) {
-       console.error('Chat error:', err);
-       setChatHistory([...updatedHistory, { role: 'model', content: "Sorry, I encountered an error. Please try again." }]);
+       const errorMessage = getUserErrorMessage(err);
+       setUiError(`Chat failed: ${errorMessage}`);
+       setChatHistory([...updatedHistory, { role: 'model', content: `Sorry, request failed. ${errorMessage}` }]);
     } finally {
       setIsChatting(false);
     }
@@ -381,9 +487,13 @@ export default function App() {
                     <div className="font-mono text-[11px] space-y-1">
                         <div className="text-green-500/80">[+] Binary loaded successfully. {binaryInfo?.sections.length} sections indexed.</div>
                         <div className="text-text-dim">[i] Base address: 0x{binaryInfo?.entryPoint.toString(16)}</div>
-                        {isAnalyzing && <div className="text-brand-primary animate-pulse">[*] Nova.AI is performing heuristic research on segment {currentSection?.name}...</div>}
+                        {isExtractingStrings && <div className="text-brand-primary animate-pulse">[*] Extracting printable strings in background...</div>}
+                        {!isExtractingStrings && hasStringsLoaded && <div className="text-green-400">[+] Strings extracted: {stringsInfo.length} entries.</div>}
+                        {isAnalyzing && <div className="text-brand-primary animate-pulse">[*] Nova.AI is performing comprehensive static analysis...</div>}
                         {isDecompiling && <div className="text-brand-primary animate-pulse">[*] Nova.AI is decompiling segment {currentSection?.name} to C/C++...</div>}
-                        {analysisResult && <div className="text-blue-400">[*] Analysis complete. Identified {analysisResult.functions.length} function signatures.</div>}
+                        {fileAnalysis && <div className="text-blue-400">[*] Analysis complete. {fileAnalysis.format} {fileAnalysis.bitClass}-bit {fileAnalysis.architecture} — {fileAnalysis.sections.length} sections, {fileAnalysis.imports.length} imports, {fileAnalysis.notableStrings.length} strings.</div>}
+                        {fileAnalysis && <div className="text-text-dim">[i] Security: NX={fileAnalysis.security.nx ? 'ON' : 'OFF'} PIE={fileAnalysis.security.pie ? 'ON' : 'OFF'} Canary={fileAnalysis.security.canary ? 'ON' : 'OFF'} RELRO={fileAnalysis.security.relro}</div>}
+                        {uiError && <div className="text-red-400">[!] {uiError}</div>}
                     </div>
                 </div>
             </main>
@@ -409,7 +519,7 @@ export default function App() {
 
                 <div className="flex-1 overflow-hidden h-full">
                     {rightTab === 'insights' ? (
-                        <AIAnalysisPanel result={analysisResult} loading={isAnalyzing} />
+                        <FileAnalysisPanel result={fileAnalysis} loading={isAnalyzing} />
                     ) : (
                         <ChatPanel history={chatHistory} isChatting={isChatting} />
                     )}

@@ -1,3 +1,5 @@
+import { parseApiError } from './apiError';
+
 export interface AnalysisResult {
     assembly: string;
     vulnerabilities: string[];
@@ -10,29 +12,23 @@ export async function analyzeBinaryChunk(
     architecture: string, 
     type: string
 ): Promise<AnalysisResult> {
-    try {
-        const response = await fetch('/api/analyze', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                hexData: hex,
-                architecture: architecture,
-                type: type
-            })
-        });
+    const response = await fetch('/api/analyze', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+            hexData: hex,
+            architecture: architecture,
+            type: type
+        })
+    });
 
-        if (!response.ok) {
-            const errorText = await response.text();
-            throw new Error(`Backend Error: ${response.status} - ${errorText}`);
-        }
-
-        return await response.json();
-    } catch (error) {
-        console.error("AI Analysis failed:", error);
-        throw error;
+    if (!response.ok) {
+        throw await parseApiError(response, 'AI analysis request failed.', 'ANALYZE_FAILED');
     }
+
+    return await response.json();
 }
 
 export interface DecompileResult {
@@ -44,29 +40,23 @@ export async function decompileBinaryChunk(
     architecture: string,
     type: string
 ): Promise<DecompileResult> {
-    try {
-        const response = await fetch('/api/decompile', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                hexData: hex,
-                architecture: architecture,
-                type: type
-            })
-        });
+    const response = await fetch('/api/decompile', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+            hexData: hex,
+            architecture: architecture,
+            type: type
+        })
+    });
 
-        if (!response.ok) {
-            const errorText = await response.text();
-            throw new Error(`Backend Error: ${response.status} - ${errorText}`);
-        }
-
-        return await response.json();
-    } catch (error) {
-        console.error("AI Decompile failed:", error);
-        throw error;
+    if (!response.ok) {
+        throw await parseApiError(response, 'AI decompile request failed.', 'DECOMPILE_FAILED');
     }
+
+    return await response.json();
 }
 
 export interface ChatMessage {
@@ -79,61 +69,51 @@ export async function sendChatMessage(
     history: ChatMessage[], 
     context?: any
 ): Promise<{ reply: string }> {
-    try {
-        const response = await fetch('/api/chat', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                message,
-                history,
-                context
-            })
-        });
+    const response = await fetch('/api/chat', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+            message,
+            history,
+            context
+        })
+    });
 
-        if (!response.ok) {
-            const errorText = await response.text();
-            throw new Error(`Backend Error: ${response.status} - ${errorText}`);
-        }
-
-        return await response.json();
-    } catch (error) {
-        console.error("Chat failed:", error);
-        throw error;
+    if (!response.ok) {
+        throw await parseApiError(response, 'Chat request failed.', 'CHAT_FAILED');
     }
+
+    return await response.json();
 }
 
 export interface AppSettings {
-    apiKey: string;
     model: string;
+    hasApiKey: boolean;
+}
+
+export interface UpdateSettingsPayload {
+    model: string;
+    apiKey?: string;
 }
 
 export async function getSettings(): Promise<AppSettings> {
-    try {
-        const response = await fetch('/api/settings');
-        if (!response.ok) throw new Error("Failed to fetch settings");
-        return await response.json();
-    } catch (error) {
-        console.error("Failed to get settings:", error);
-        throw error;
+    const response = await fetch('/api/settings');
+    if (!response.ok) {
+        throw await parseApiError(response, 'Failed to fetch settings.', 'SETTINGS_FETCH_FAILED');
     }
+    return await response.json();
 }
 
-export async function updateSettings(settings: AppSettings): Promise<{ success: boolean }> {
-    try {
-        const response = await fetch('/api/settings', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(settings)
-        });
-        if (!response.ok) {
-            const errorText = await response.text();
-            throw new Error(errorText);
-        }
-        return await response.json();
-    } catch (error) {
-        console.error("Failed to save settings:", error);
-        throw error;
+export async function updateSettings(settings: UpdateSettingsPayload): Promise<{ success: boolean }> {
+    const response = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(settings)
+    });
+    if (!response.ok) {
+        throw await parseApiError(response, 'Failed to save settings.', 'SETTINGS_SAVE_FAILED');
     }
+    return await response.json();
 }

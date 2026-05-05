@@ -1,3 +1,5 @@
+import { parseApiError } from './apiError';
+
 export interface DisassemblyResult {
     assembly: string;
 }
@@ -7,27 +9,21 @@ export async function disassembleChunk(
     architecture: string, 
     baseAddress: number = 0
 ): Promise<DisassemblyResult> {
-    try {
-        const response = await fetch('/api/disassemble', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                hexData: hex,
-                architecture: architecture,
-                baseAddress: baseAddress
-            })
-        });
+    const response = await fetch('/api/disassemble', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+            hexData: hex,
+            architecture: architecture,
+            baseAddress: baseAddress
+        })
+    });
 
-        if (!response.ok) {
-            const errorText = await response.text();
-            throw new Error(`Backend Error: ${response.status} - ${errorText}`);
-        }
-
-        return await response.json();
-    } catch (error) {
-        console.error("Disassembly failed:", error);
-        throw error;
+    if (!response.ok) {
+        throw await parseApiError(response, 'Disassembly request failed.', 'DISASSEMBLY_FAILED');
     }
+
+    return await response.json();
 }

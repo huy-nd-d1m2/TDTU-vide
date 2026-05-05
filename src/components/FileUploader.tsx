@@ -8,6 +8,8 @@ interface FileUploaderProps {
 }
 
 export const FileUploader: React.FC<FileUploaderProps> = ({ onFileLoaded }) => {
+  const noopDragHandler: React.DragEventHandler<HTMLElement> = () => {};
+
   const onDrop = useCallback((acceptedFiles: File[]) => {
     const file = acceptedFiles[0];
     if (file) {
@@ -24,6 +26,9 @@ export const FileUploader: React.FC<FileUploaderProps> = ({ onFileLoaded }) => {
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
     multiple: false,
+    onDragEnter: noopDragHandler,
+    onDragOver: noopDragHandler,
+    onDragLeave: noopDragHandler,
   });
 
   return (

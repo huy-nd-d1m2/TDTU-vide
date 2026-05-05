@@ -1,13 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import { X, Save, Key, Cpu } from 'lucide-react';
 import { getSettings, updateSettings, AppSettings } from '../services/geminiService';
+import { getUserErrorMessage } from '../services/apiError';
 
 interface SettingsModalProps {
   onClose: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
-  const [settings, setSettings] = useState<AppSettings>({ apiKey: '', model: 'gemini-2.5-flash' });
+  const [settings, setSettings] = useState<AppSettings>({ hasApiKey: false, model: 'gemini-2.5-flash' });
+  const [newApiKey, setNewApiKey] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -19,7 +21,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
         const current = await getSettings();
         setSettings(current);
       } catch (err) {
-        setError("Failed to load settings. Ensure backend is running.");
+        setError(getUserErrorMessage(err));
       } finally {
         setLoading(false);
       }
@@ -32,11 +34,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
     setError('');
     setSuccess(false);
     try {
-      await updateSettings(settings);
+      await updateSettings({
+        model: settings.model,
+        apiKey: newApiKey.trim() || undefined,
+      });
       setSuccess(true);
       setTimeout(() => onClose(), 1500);
     } catch (err) {
-      setError("Failed to save settings.");
+      setError(getUserErrorMessage(err));
     } finally {
       setSaving(false);
     }
@@ -74,12 +79,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                   </label>
                   <input 
                     type="password"
-                    value={settings.apiKey}
-                    onChange={(e) => setSettings({...settings, apiKey: e.target.value})}
-                    placeholder="AIzaSy..."
+                    value={newApiKey}
+                    onChange={(e) => setNewApiKey(e.target.value)}
+                    placeholder={settings.hasApiKey ? "******** (leave blank to keep current key)" : "Paste new Gemini API key"}
                     className="w-full bg-[#0A0A0F] border border-brand-border rounded px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-primary transition-colors font-mono"
                   />
-                  <p className="text-[9px] text-text-dim">Required for AI Analysis and Copilot Chat.</p>
+                  <p className="text-[9px] text-text-dim">
+                    {settings.hasApiKey ? 'A key is already configured on server. Enter a new key only when rotating.' : 'Required for AI Analysis and Copilot Chat.'}
+                  </p>
                 </div>
 
                 <div className="space-y-1.5">
@@ -91,10 +98,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                     onChange={(e) => setSettings({...settings, model: e.target.value})}
                     className="w-full bg-[#0A0A0F] border border-brand-border rounded px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-primary transition-colors"
                   >
-                    <option value="gemini-2.5-flash">Gemini 2.5 Flash (Recommended)</option>
-                    <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro Preview</option>
-                    <option value="gemini-3.0-pro">Gemini 3.0 Pro</option>
-                    <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
+                    <option value="gemini-2.5-flash">Gemini 2.5 Flash (Fast & Recommended)</option>
+                    <option value="gemini-2.5-pro">Gemini 2.5 Pro (Advanced)</option>
+                    <option value="gemini-2.0-flash">Gemini 2.0 Flash</option>
+                    <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro Preview (Experimental)</option>
                   </select>
                 </div>
               </div>
