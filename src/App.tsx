@@ -63,18 +63,24 @@ export default function App() {
     const worker = new Worker(new URL('./workers/binaryWorker.ts', import.meta.url), { type: 'module' });
     workerRef.current = worker;
 
-    worker.onmessage = (event: MessageEvent<{ id: number; error?: string }>) => {
-      const { id, ...payload } = event.data;
+    worker.onmessage = (event: MessageEvent<any>) => {
+      const { id, error, type, ...data } = event.data;
       const pending = pendingWorkerTasksRef.current.get(id);
       if (!pending) return;
 
       pendingWorkerTasksRef.current.delete(id);
-      if ('error' in payload && payload.error) {
-        pending.reject(new Error(payload.error));
+      if (error) {
+        pending.reject(new Error(error));
         return;
       }
 
-      pending.resolve(payload);
+      if (type === 'extractStrings') {
+        pending.resolve(data.strings);
+      } else if (type === 'chunkToHex') {
+        pending.resolve({ hex: data.hex, isAllZero: data.isAllZero });
+      } else {
+        pending.resolve(data);
+      }
     };
 
     worker.onerror = () => {
@@ -292,6 +298,12 @@ export default function App() {
     }
   }, [binaryInfo, chatHistory, disassemblyText, isChatting, pseudocode, selectedSectionIdx]);
 
+  const currentSection = binaryInfo?.sections[selectedSectionIdx];
+  const currentSectionBuffer = useMemo(
+    () => file?.buffer.slice(currentSection?.offset || 0) ?? new ArrayBuffer(0),
+    [file?.buffer, currentSection?.offset]
+  );
+
   if (!file) {
     return (
       <div className="h-screen w-screen bg-brand-background overflow-hidden">
@@ -299,12 +311,6 @@ export default function App() {
       </div>
     );
   }
-
-  const currentSection = binaryInfo?.sections[selectedSectionIdx];
-  const currentSectionBuffer = useMemo(
-    () => file.buffer.slice(currentSection?.offset || 0),
-    [file.buffer, currentSection?.offset]
-  );
 
   return (
     <div className="flex flex-col h-screen overflow-hidden bg-brand-background text-[#E0E0E0] selection:bg-brand-primary/30">
@@ -399,169 +405,133 @@ export default function App() {
         {/* Main Content Area */}
         <div className="flex-1 flex overflow-hidden relative z-0">
           <Group orientation="horizontal" id="novare-layout">
-            
+
             {/* Sidebar: Segments */}
-            <Panel defaultSize={15} minSize={10} maxSize={30} className="bg-[#12121A] flex flex-col shrink-0 relative z-10 border-r border-brand-border">
-                <aside className="h-full flex flex-col">
-                <div className="p-3 text-[10px] font-bold text-text-muted uppercase tracking-widest flex justify-between items-center">
-                    Segments
-                    <span className="bg-brand-surface-light px-1 rounded text-text-dim">{binaryInfo?.sections.length}</span>
+            <Panel defaultSize={15} minSize={5}>
+              <aside className="h-full flex flex-col bg-[#12121A] border-r border-brand-border">
+                <div className="p-3 text-[10px] font-bold text-text-muted uppercase tracking-widest flex justify-between items-center shrink-0">
+                  Segments
+                  <span className="bg-brand-surface-light px-1 rounded text-text-dim">{binaryInfo?.sections.length}</span>
                 </div>
                 <div className="flex-1 overflow-auto custom-scrollbar font-mono text-[11px] leading-tight">
-                    {binaryInfo?.sections.map((section, i) => (
-                        <button
-                            key={i}
-                            onClick={() => setSelectedSectionIdx(i)}
-                            className={`w-full text-left px-3 py-1.5 transition-all border-l-2
-                                ${selectedSectionIdx === i ? 'bg-brand-surface-light text-blue-400 border-blue-500' : 'text-text-dim border-transparent'}`}
-                        >
-                            <div className="truncate">{section.name || `sub_${section.addr.toString(16)}`}</div>
-                            <div className="text-[9px] opacity-40">0x{section.addr.toString(16)} ({(section.size / 1024).toFixed(1)}K)</div>
-                        </button>
-                    ))}
+                  {binaryInfo?.sections.map((section, i) => (
+                    <button
+                      key={i}
+                      onClick={() => setSelectedSectionIdx(i)}
+                      className={`w-full text-left px-3 py-1.5 transition-all border-l-2
+                        ${selectedSectionIdx === i ? 'bg-brand-surface-light text-blue-400 border-blue-500' : 'text-text-dim border-transparent'}`}
+                    >
+                      <div className="truncate">{section.name || `sub_${section.addr.toString(16)}`}</div>
+                      <div className="text-[9px] opacity-40">0x{section.addr.toString(16)} ({(section.size / 1024).toFixed(1)}K)</div>
+                    </button>
+                  ))}
                 </div>
-            </aside>
+              </aside>
             </Panel>
 
-            <Separator className="w-1 bg-brand-border/40 hover:bg-brand-primary/40 transition-colors cursor-col-resize z-20 shrink-0" />
+            <Separator className="w-1.5 bg-brand-border/50 hover:bg-brand-primary/60 active:bg-brand-primary transition-colors cursor-col-resize" />
 
-            {/* Central Panel: Viewer */}
-            <Panel defaultSize={60} minSize={30}>
-                <Group orientation="vertical">
-                    <Panel defaultSize={80} minSize={20} className="bg-brand-background relative">
-                        <main className="h-full flex flex-col border-r border-brand-border">
-                <div className="flex-1 relative">
+            {/* Central Panel: Viewer & Console */}
+            <Panel defaultSize={60} minSize={5}>
+              <Group orientation="vertical" id="novare-center">
+
+                {/* Viewer */}
+                <Panel defaultSize={75} minSize={5}>
+                  <div className="h-full bg-brand-background relative border-r border-brand-border">
                     <AnimatePresence mode="wait">
-                        {activeMode === 'diss' && (
-                            <motion.div 
-                                key="diss"
-                                initial={{ opacity: 0 }}
-                                animate={{ opacity: 1 }}
-                                exit={{ opacity: 0 }}
-                                className="h-full absolute inset-0"
-                            >
-                                <DisassemblyView 
-                                    assembly={disassemblyText}
-                                    isDisassembling={isDisassembling}
-                                />
-                            </motion.div>
-                        )}
-                        {activeMode === 'decomp' && (
-                            <motion.div 
-                                key="decomp"
-                                initial={{ opacity: 0 }}
-                                animate={{ opacity: 1 }}
-                                exit={{ opacity: 0 }}
-                                className="h-full absolute inset-0"
-                            >
-                                <DecompileView 
-                                    pseudocode={pseudocode} 
-                                    isDecompiling={isDecompiling}
-                                />
-                            </motion.div>
-                        )}
-                        {activeMode === 'hex' && (
-                            <motion.div 
-                                key="hex"
-                                initial={{ opacity: 0 }}
-                                animate={{ opacity: 1 }}
-                                exit={{ opacity: 0 }}
-                                className="h-full absolute inset-0"
-                            >
-                                <Suspense fallback={<PanelFallback label="Loading HEX viewer..." />}>
-                                  <LazyHexViewer
-                                      buffer={currentSectionBuffer}
-                                      offset={currentSection?.addr || 0}
-                                  />
-                                </Suspense>
-                            </motion.div>
-                        )}
-                        {activeMode === 'str' && (
-                            <motion.div 
-                                key="str"
-                                initial={{ opacity: 0 }}
-                                animate={{ opacity: 1 }}
-                                exit={{ opacity: 0 }}
-                                className="h-full absolute inset-0"
-                            >
-                                <Suspense fallback={<PanelFallback label="Loading STRINGS viewer..." />}>
-                                  <LazyStringsView
-                                      strings={stringsInfo}
-                                      baseAddress={binaryInfo?.entryPoint || 0}
-                                  />
-                                </Suspense>
-                            </motion.div>
-                        )}
+                      {activeMode === 'diss' && (
+                        <motion.div key="diss" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="h-full absolute inset-0">
+                          <DisassemblyView assembly={disassemblyText} isDisassembling={isDisassembling} />
+                        </motion.div>
+                      )}
+                      {activeMode === 'decomp' && (
+                        <motion.div key="decomp" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="h-full absolute inset-0">
+                          <DecompileView pseudocode={pseudocode} isDecompiling={isDecompiling} />
+                        </motion.div>
+                      )}
+                      {activeMode === 'hex' && (
+                        <motion.div key="hex" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="h-full absolute inset-0">
+                          <Suspense fallback={<PanelFallback label="Loading HEX viewer..." />}>
+                            <LazyHexViewer buffer={currentSectionBuffer} offset={currentSection?.addr || 0} />
+                          </Suspense>
+                        </motion.div>
+                      )}
+                      {activeMode === 'str' && (
+                        <motion.div key="str" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="h-full absolute inset-0">
+                          <Suspense fallback={<PanelFallback label="Loading STRINGS viewer..." />}>
+                            <LazyStringsView strings={stringsInfo} baseAddress={binaryInfo?.entryPoint || 0} />
+                          </Suspense>
+                        </motion.div>
+                      )}
                     </AnimatePresence>
-                </div>
-                
-                {/* Console / Output */}
-                </main>
-                    </Panel>
+                  </div>
+                </Panel>
 
-                    <Separator className="h-1 bg-brand-border/40 hover:bg-brand-primary/40 transition-colors cursor-row-resize z-20 shrink-0" />
+                <Separator className="h-1.5 bg-brand-border/50 hover:bg-brand-primary/60 active:bg-brand-primary transition-colors cursor-row-resize" />
 
-                    <Panel defaultSize={20} minSize={10} maxSize={60} className="bg-[#0A0A0F]">
-                        <div className="h-full p-4 overflow-auto custom-scrollbar flex flex-col border-t border-brand-border border-r">
+                {/* Console */}
+                <Panel defaultSize={25} minSize={5}>
+                  <div className="h-full p-4 overflow-auto custom-scrollbar bg-[#0A0A0F] border-t border-brand-border border-r border-brand-border">
                     <div className="text-[10px] text-text-muted uppercase tracking-widest mb-2">AI Analysis Console</div>
                     <div className="font-mono text-[11px] space-y-1">
-                        <div className="text-green-500/80">[+] Binary loaded successfully. {binaryInfo?.sections.length} sections indexed.</div>
-                        <div className="text-text-dim">[i] Base address: 0x{binaryInfo?.entryPoint.toString(16)}</div>
-                        {isExtractingStrings && <div className="text-brand-primary animate-pulse">[*] Extracting printable strings in background...</div>}
-                        {!isExtractingStrings && hasStringsLoaded && <div className="text-green-400">[+] Strings extracted: {stringsInfo.length} entries.</div>}
-                        {isAnalyzing && <div className="text-brand-primary animate-pulse">[*] Nova.AI is performing comprehensive static analysis...</div>}
-                        {isDecompiling && <div className="text-brand-primary animate-pulse">[*] Nova.AI is decompiling segment {currentSection?.name} to C/C++...</div>}
-                        {fileAnalysis && <div className="text-blue-400">[*] Analysis complete. {fileAnalysis.format} {fileAnalysis.bitClass}-bit {fileAnalysis.architecture} — {fileAnalysis.sections.length} sections, {fileAnalysis.imports.length} imports, {fileAnalysis.notableStrings.length} strings.</div>}
-                        {fileAnalysis && <div className="text-text-dim">[i] Security: NX={fileAnalysis.security.nx ? 'ON' : 'OFF'} PIE={fileAnalysis.security.pie ? 'ON' : 'OFF'} Canary={fileAnalysis.security.canary ? 'ON' : 'OFF'} RELRO={fileAnalysis.security.relro}</div>}
-                        {uiError && <div className="text-red-400">[!] {uiError}</div>}
+                      <div className="text-green-500/80">[+] Binary loaded successfully. {binaryInfo?.sections.length} sections indexed.</div>
+                      <div className="text-text-dim">[i] Base address: 0x{binaryInfo?.entryPoint.toString(16)}</div>
+                      {isExtractingStrings && <div className="text-brand-primary animate-pulse">[*] Extracting printable strings in background...</div>}
+                      {!isExtractingStrings && hasStringsLoaded && <div className="text-green-400">[+] Strings extracted: {stringsInfo.length} entries.</div>}
+                      {isAnalyzing && <div className="text-brand-primary animate-pulse">[*] Nova.AI is performing comprehensive static analysis...</div>}
+                      {isDecompiling && <div className="text-brand-primary animate-pulse">[*] Nova.AI is decompiling segment {currentSection?.name} to C/C++...</div>}
+                      {fileAnalysis && <div className="text-blue-400">[*] Analysis complete. {fileAnalysis.format} {fileAnalysis.bitClass}-bit {fileAnalysis.architecture} — {fileAnalysis.sections.length} sections, {fileAnalysis.imports.length} imports, {fileAnalysis.notableStrings.length} strings.</div>}
+                      {fileAnalysis && <div className="text-text-dim">[i] Security: NX={fileAnalysis.security.nx ? 'ON' : 'OFF'} PIE={fileAnalysis.security.pie ? 'ON' : 'OFF'} Canary={fileAnalysis.security.canary ? 'ON' : 'OFF'} RELRO={fileAnalysis.security.relro}</div>}
+                      {uiError && <div className="text-red-400">[!] {uiError}</div>}
                     </div>
-                        </div>
-                    </Panel>
-                </Group>
+                  </div>
+                </Panel>
+
+              </Group>
             </Panel>
 
-            <Separator className="w-1 bg-brand-border/40 hover:bg-brand-primary/40 transition-colors cursor-col-resize z-20 shrink-0" />
+            <Separator className="w-1.5 bg-brand-border/50 hover:bg-brand-primary/60 active:bg-brand-primary transition-colors cursor-col-resize" />
 
             {/* Right Sidebar: AI Copilot */}
-            <Panel defaultSize={25} minSize={15} maxSize={40} className="bg-brand-surface relative z-10 border-l border-brand-border">
-                <aside className="h-full flex flex-col overflow-hidden">
-                
+            <Panel defaultSize={25} minSize={5}>
+              <aside className="h-full flex flex-col overflow-hidden bg-brand-surface border-l border-brand-border">
                 {/* Tabs */}
                 <div className="flex bg-[#1A1A23] border-b border-brand-border shrink-0">
-                    <button 
-                        onClick={() => setRightTab('insights')} 
-                        className={`flex-1 py-2 text-[10px] font-bold tracking-widest uppercase transition-colors ${rightTab === 'insights' ? 'text-white border-b-2 border-brand-primary' : 'text-text-muted hover:text-white'}`}
-                    >
-                        Insights
-                    </button>
-                    <button 
-                        onClick={() => setRightTab('chat')} 
-                        className={`flex-1 py-2 text-[10px] font-bold tracking-widest uppercase transition-colors ${rightTab === 'chat' ? 'text-white border-b-2 border-brand-primary' : 'text-text-muted hover:text-white'}`}
-                    >
-                        Chat
-                    </button>
+                  <button
+                    onClick={() => setRightTab('insights')}
+                    className={`flex-1 py-2 text-[10px] font-bold tracking-widest uppercase transition-colors ${rightTab === 'insights' ? 'text-white border-b-2 border-brand-primary' : 'text-text-muted hover:text-white'}`}
+                  >
+                    Insights
+                  </button>
+                  <button
+                    onClick={() => setRightTab('chat')}
+                    className={`flex-1 py-2 text-[10px] font-bold tracking-widest uppercase transition-colors ${rightTab === 'chat' ? 'text-white border-b-2 border-brand-primary' : 'text-text-muted hover:text-white'}`}
+                  >
+                    Chat
+                  </button>
                 </div>
 
-                <div className="flex-1 overflow-hidden h-full">
-                    {rightTab === 'insights' ? (
-                        <Suspense fallback={<PanelFallback label="Loading insights..." />}>
-                          <LazyFileAnalysisPanel result={fileAnalysis} loading={isAnalyzing} />
-                        </Suspense>
-                    ) : (
-                        <Suspense fallback={<PanelFallback label="Loading chat..." />}>
-                          <LazyChatPanel history={chatHistory} isChatting={isChatting} />
-                        </Suspense>
-                    )}
+                <div className="flex-1 overflow-hidden">
+                  {rightTab === 'insights' ? (
+                    <Suspense fallback={<PanelFallback label="Loading insights..." />}>
+                      <LazyFileAnalysisPanel result={fileAnalysis} loading={isAnalyzing} />
+                    </Suspense>
+                  ) : (
+                    <Suspense fallback={<PanelFallback label="Loading chat..." />}>
+                      <LazyChatPanel history={chatHistory} isChatting={isChatting} />
+                    </Suspense>
+                  )}
                 </div>
 
-                <div className="p-4 border-t border-brand-border bg-brand-background/30">
-                    <ChatComposer onSend={handleSendChat} isChatting={isChatting} />
+                <div className="p-4 border-t border-brand-border bg-brand-background/30 shrink-0">
+                  <ChatComposer onSend={handleSendChat} isChatting={isChatting} />
                 </div>
-            </aside>
+              </aside>
             </Panel>
 
           </Group>
         </div>
+
 
         {/* Bottom Status Bar */}
         <footer className="h-6 bg-brand-background border-t border-brand-border flex items-center px-4 justify-between text-[10px] text-text-muted shrink-0">

@@ -41,3 +41,23 @@
 .terminal-text {
   @apply font-mono text-[13px] leading-relaxed;
 }
+
+/* Resize handle hit area — visually thin but easy to grab */
+[data-panel-group-direction="horizontal"] > [data-separator] {
+  position: relative;
+}
+[data-panel-group-direction="horizontal"] > [data-separator]::before {
+  content: "";
+  position: absolute;
+  inset: 0 -6px;
+  z-index: 30;
+}
+[data-panel-group-direction="vertical"] > [data-separator] {
+  position: relative;
+}
+[data-panel-group-direction="vertical"] > [data-separator]::before {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
+  z-index: 30;
+}
